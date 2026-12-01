@@ -1,10 +1,10 @@
+
 services:
   - type: web
     name: ssw-coin-api-staging
     runtime: node
-   
     plan: free
-    buildCommand: npm install
+    buildCommand: npm install && npm run check
     startCommand: npm start
     healthCheckPath: /health
     autoDeploy: false
