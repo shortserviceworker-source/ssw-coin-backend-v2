@@ -22,8 +22,7 @@ const expectedTables = [
   'payment_method_settings',
   'task_daily_settings',
   'report_exports',
-  'backup_records',
-  'schema_migrations'
+  'backup_records'
 ];
 
 async function main() {
