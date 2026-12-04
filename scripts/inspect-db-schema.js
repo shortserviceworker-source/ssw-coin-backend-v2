@@ -25,37 +25,67 @@ const expectedTables = [
   'backup_records'
 ];
 
+const expectedColumns = [
+  { table: 'users', column: 'token_version' },
+  { table: 'admin_users', column: 'two_factor_last_used_step' }
+];
+
 async function main() {
   const client = await pool.connect();
 
   try {
     await client.query('BEGIN READ ONLY');
 
-    const result = await client.query(
+    const tablesResult = await client.query(
       `SELECT table_name
        FROM information_schema.tables
        WHERE table_schema = 'public'
-       AND table_type = 'BASE TABLE'
-       AND table_name = ANY($1::text[])
+         AND table_type = 'BASE TABLE'
+         AND table_name = ANY($1::text[])
        ORDER BY table_name`,
       [expectedTables]
     );
 
-    const found = new Set(
-      result.rows.map(row => row.table_name)
+    const foundTables = new Set(
+      tablesResult.rows.map(row => row.table_name)
+    );
+
+    const columnsResult = await client.query(
+      `SELECT table_name, column_name
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND (table_name, column_name) IN (
+           ('users', 'token_version'),
+           ('admin_users', 'two_factor_last_used_step')
+         )`
+    );
+
+    const foundColumns = new Set(
+      columnsResult.rows.map(
+        row => row.table_name + '.' + row.column_name
+      )
     );
 
     console.log('READ-ONLY DATABASE INSPECTION');
+    console.log('TABLES');
 
     for (const name of expectedTables) {
       console.log(
-        (found.has(name) ? '[FOUND] ' : '[MISSING] ') + name
+        (foundTables.has(name) ? '[FOUND] ' : '[MISSING] ') + name
       );
     }
 
-    console.log('No database changes were made.');
+    console.log('REQUIRED MIGRATION COLUMNS');
+
+    for (const item of expectedColumns) {
+      const key = item.table + '.' + item.column;
+      console.log(
+        (foundColumns.has(key) ? '[FOUND] ' : '[MISSING] ') + key
+      );
+    }
 
     await client.query('ROLLBACK');
+    console.log('READ ONLY: no database changes were made.');
   } finally {
     client.release();
   }
