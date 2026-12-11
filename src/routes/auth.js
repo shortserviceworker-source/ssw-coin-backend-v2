@@ -1,3 +1,4 @@
+
 const router = require('express').Router();
 const { z } = require('zod');
 const bcrypt = require('bcryptjs');
@@ -28,11 +29,26 @@ const registerSchema = z.object({
 const sha = value =>
   crypto.createHash('sha256').update(value).digest('hex');
 
-const randomToken = () => crypto.randomBytes(32).toString('base64url');
-const referralCode = () => crypto.randomBytes(6).toString('hex').toUpperCase();
+const randomToken = () =>
+  crypto.randomBytes(32).toString('base64url');
 
+const referralCode = () =>
+  crypto.randomBytes(6).toString('hex').toUpperCase();
+
+const appUrlWithParam = (param, value) => {
+  if (!process.env.PUBLIC_APP_URL) {
+    throw new Error('PUBLIC_APP_URL is required');
+  }
+
+  const url = new URL(process.env.PUBLIC_APP_URL);
+  url.searchParams.set(param, value);
+  return url.toString();
+};
+
+// REGISTER
 router.post('/register', async (req, res, next) => {
   const p = registerSchema.safeParse(req.body);
+
   if (!p.success) {
     return res.status(400).json({
       error: 'Invalid registration details',
@@ -94,7 +110,9 @@ router.post('/register', async (req, res, next) => {
 
       if (!rr.rowCount) {
         await c.query('ROLLBACK');
-        return res.status(400).json({ error: 'Referral code is invalid' });
+        return res.status(400).json({
+          error: 'Referral code is invalid'
+        });
       }
 
       referrer = rr.rows[0].id;
@@ -108,6 +126,7 @@ router.post('/register', async (req, res, next) => {
         'SELECT 1 FROM users WHERE referral_code=$1',
         [code]
       );
+
       if (!chk.rowCount) break;
       code = referralCode();
     }
@@ -152,17 +171,15 @@ router.post('/register', async (req, res, next) => {
       [u.rows[0].id, sha(token)]
     );
 
-    if (!process.env.PUBLIC_APP_URL) {
-      throw new Error('PUBLIC_APP_URL is required for email verification links');
-    }
-
-    const verifyUrl =
-      `${String(process.env.PUBLIC_APP_URL).replace(/\/$/, '')}?verify-email=${encodeURIComponent(token)}`;
+    const verifyUrl = appUrlWithParam('verify-email', token);
 
     await sendMail({
       to: email,
-      subject: 'Verify your S.S.W COIN account',
-      text: `Hello ${d.full_name},\n\nVerify your email within 24 hours: ${verifyUrl}\n\nIf you did not request this account, ignore this message.`
+      subject: 'Verify your Easy & Fresh COIN account',
+      text:
+        `Hello ${d.full_name},\n\n` +
+        `Verify your email within 24 hours: ${verifyUrl}\n\n` +
+        'If you did not request this account, ignore this message.'
     });
 
     await c.query('COMMIT');
@@ -186,13 +203,16 @@ router.post('/register', async (req, res, next) => {
   }
 });
 
+// VERIFY EMAIL
 router.post('/verify-email', async (req, res, next) => {
   const p = z.object({
     token: z.string().min(20).max(200)
   }).safeParse(req.body);
 
   if (!p.success) {
-    return res.status(400).json({ error: 'Verification token is required' });
+    return res.status(400).json({
+      error: 'Verification token is required'
+    });
   }
 
   const c = await pool.connect();
@@ -215,14 +235,26 @@ router.post('/verify-email', async (req, res, next) => {
       });
     }
 
+    const account = await c.query(
+      `UPDATE users
+       SET email_verified=true,account_status='active',updated_at=NOW()
+       WHERE id=$1
+         AND email_verified=false
+         AND account_status='pending'
+       RETURNING id`,
+      [t.rows[0].user_id]
+    );
+
+    if (!account.rowCount) {
+      await c.query('ROLLBACK');
+      return res.status(400).json({
+        error: 'Account cannot be activated. Please contact support.'
+      });
+    }
+
     await c.query(
       'UPDATE email_verification_tokens SET used_at=NOW() WHERE id=$1',
       [t.rows[0].id]
-    );
-
-    await c.query(
-      "UPDATE users SET email_verified=true,account_status='active',updated_at=NOW() WHERE id=$1",
-      [t.rows[0].user_id]
     );
 
     await c.query(
@@ -244,13 +276,16 @@ router.post('/verify-email', async (req, res, next) => {
   }
 });
 
+// PASSWORD RESET REQUEST
 router.post('/password-reset/request', async (req, res, next) => {
   const p = z.object({
     email: z.string().email().max(254)
   }).safeParse(req.body);
 
   if (!p.success) {
-    return res.status(400).json({ error: 'Valid email is required' });
+    return res.status(400).json({
+      error: 'Valid email is required'
+    });
   }
 
   if (!configured()) {
@@ -262,7 +297,7 @@ router.post('/password-reset/request', async (req, res, next) => {
   try {
     const q = await pool.query(
       "SELECT id,email,full_name FROM users WHERE lower(email)=lower($1) AND account_status IN ('active','pending')",
-      [p.data.email]
+      [p.data.email.trim().toLowerCase()]
     );
 
     if (q.rowCount) {
@@ -273,17 +308,15 @@ router.post('/password-reset/request', async (req, res, next) => {
         [q.rows[0].id, sha(token)]
       );
 
-      if (!process.env.PUBLIC_APP_URL) {
-        throw new Error('PUBLIC_APP_URL is required');
-      }
-
-      const url =
-        `${String(process.env.PUBLIC_APP_URL).replace(/\/$/, '')}?reset-password=${encodeURIComponent(token)}`;
+      const url = appUrlWithParam('reset-password', token);
 
       await sendMail({
         to: q.rows[0].email,
-        subject: 'S.S.W COIN password reset',
-        text: `Hello ${q.rows[0].full_name},\n\nReset your password within 30 minutes: ${url}\n\nIf you did not request this, ignore this message.`
+        subject: 'Easy & Fresh COIN password reset',
+        text:
+          `Hello ${q.rows[0].full_name},\n\n` +
+          `Reset your password within 30 minutes: ${url}\n\n` +
+          'If you did not request this, ignore this message.'
       });
     }
 
@@ -295,44 +328,51 @@ router.post('/password-reset/request', async (req, res, next) => {
   }
 });
 
+// RESEND EMAIL VERIFICATION
 router.post('/resend-verification', async (req, res, next) => {
   const p = z.object({
     email: z.string().email().max(254)
   }).safeParse(req.body);
 
   if (!p.success) {
-    return res.status(400).json({ error: 'Valid email is required' });
+    return res.status(400).json({
+      error: 'Valid email is required'
+    });
   }
 
   if (!configured()) {
-    return res.status(503).json({ error: 'Email delivery is not configured' });
+    return res.status(503).json({
+      error: 'Email delivery is not configured'
+    });
   }
 
   try {
     const q = await pool.query(
       "SELECT id,email,full_name FROM users WHERE lower(email)=lower($1) AND email_verified=false AND account_status='pending'",
-      [p.data.email]
+      [p.data.email.trim().toLowerCase()]
     );
 
     if (q.rowCount) {
       const token = randomToken();
 
       await pool.query(
+        "UPDATE email_verification_tokens SET used_at=NOW() WHERE user_id=$1 AND used_at IS NULL",
+        [q.rows[0].id]
+      );
+
+      await pool.query(
         "INSERT INTO email_verification_tokens(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '24 hours')",
         [q.rows[0].id, sha(token)]
       );
 
-      if (!process.env.PUBLIC_APP_URL) {
-        throw new Error('PUBLIC_APP_URL is required');
-      }
-
-      const url =
-        `${String(process.env.PUBLIC_APP_URL).replace(/\/$/, '')}?verify-email=${encodeURIComponent(token)}`;
+      const url = appUrlWithParam('verify-email', token);
 
       await sendMail({
         to: q.rows[0].email,
-        subject: 'Verify your S.S.W COIN account',
-        text: `Hello ${q.rows[0].full_name},\n\nVerify your email within 24 hours: ${url}`
+        subject: 'Verify your Easy & Fresh COIN account',
+        text:
+          `Hello ${q.rows[0].full_name},\n\n` +
+          `Verify your email within 24 hours: ${url}`
       });
     }
 
@@ -344,6 +384,7 @@ router.post('/resend-verification', async (req, res, next) => {
   }
 });
 
+// CONFIRM PASSWORD RESET
 router.post('/password-reset/confirm', async (req, res, next) => {
   const p = z.object({
     token: z.string().min(20).max(200),
@@ -407,6 +448,7 @@ router.post('/password-reset/confirm', async (req, res, next) => {
   }
 });
 
+// LOGIN
 router.post('/login', async (req, res, next) => {
   const p = loginSchema.safeParse(req.body);
 
@@ -429,7 +471,9 @@ router.post('/login', async (req, res, next) => {
       controls.rows[0].maintenance_mode ||
       controls.rows[0].maintenance_enabled
     ) {
-      return res.status(403).json({ error: 'Login is temporarily unavailable' });
+      return res.status(403).json({
+        error: 'Login is temporarily unavailable'
+      });
     }
 
     const q = await pool.query(
@@ -456,11 +500,15 @@ router.post('/login', async (req, res, next) => {
     }
 
     if (!u.email_verified) {
-      return res.status(403).json({ error: 'Email verification required' });
+      return res.status(403).json({
+        error: 'Email verification required'
+      });
     }
 
     if (u.account_status !== 'active') {
-      return res.status(403).json({ error: 'Account is not active' });
+      return res.status(403).json({
+        error: 'Account is not active'
+      });
     }
 
     if (u.is_admin && u.two_factor_enabled) {
@@ -481,7 +529,10 @@ router.post('/login', async (req, res, next) => {
         });
       }
 
-      const matchedStep = verifyCodeStep(secret, p.data.two_factor_code);
+      const matchedStep = verifyCodeStep(
+        secret,
+        p.data.two_factor_code
+      );
 
       if (matchedStep === null) {
         return res.status(401).json({
@@ -553,6 +604,7 @@ router.post('/login', async (req, res, next) => {
   }
 });
 
+// LOGOUT
 router.post('/logout', requireAuth, async (req, res, next) => {
   try {
     const id = Number(req.user.sub);
@@ -566,7 +618,9 @@ router.post('/logout', requireAuth, async (req, res, next) => {
     );
 
     if (!result.rowCount) {
-      return res.status(401).json({ error: 'Invalid session' });
+      return res.status(401).json({
+        error: 'Invalid session'
+      });
     }
 
     await pool.query(
@@ -583,6 +637,7 @@ router.post('/logout', requireAuth, async (req, res, next) => {
   }
 });
 
+// GOOGLE LOGIN
 router.post('/google', (_req, res) => {
   return res.status(501).json({
     error: 'Google OAuth is not configured. Add a verified OAuth client and server-side token validation before enabling this endpoint.'
